@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>자동완성 검색 테스트</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f5f5f5;
+            display: flex;
+            justify-content: center;
+            padding-top: 80px;
+            min-height: 100vh;
+        }
+        .container { width: 100%; max-width: 600px; padding: 0 16px; }
+        h1 {
+            text-align: center;
+            margin-bottom: 24px;
+            color: #333;
+            font-size: 1.5rem;
+        }
+        .search-box {
+            position: relative;
+            width: 100%;
+        }
+        #search-input {
+            width: 100%;
+            padding: 14px 16px;
+            font-size: 16px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        #search-input:focus { border-color: #4a90d9; }
+        .dropdown {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            background: #fff;
+            border: 1px solid #ddd;
+            border-top: none;
+            border-radius: 0 0 8px 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            display: none;
+            max-height: 400px;
+            overflow-y: auto;
+            z-index: 100;
+        }
+        .dropdown.active { display: block; }
+        .dropdown-item {
+            padding: 12px 16px;
+            cursor: pointer;
+            border-bottom: 1px solid #f0f0f0;
+            transition: background 0.15s;
+        }
+        .dropdown-item:last-child { border-bottom: none; }
+        .dropdown-item:hover, .dropdown-item.selected { background: #f0f6ff; }
+        .item-name { font-size: 15px; color: #333; }
+        .item-name em { font-style: normal; color: #4a90d9; font-weight: 600; }
+        .item-meta {
+            font-size: 12px;
+            color: #888;
+            margin-top: 2px;
+        }
+        .no-result {
+            padding: 16px;
+            text-align: center;
+            color: #999;
+            font-size: 14px;
+        }
+        .status {
+            text-align: center;
+            margin-top: 12px;
+            font-size: 13px;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>자동완성 검색 테스트</h1>
+        <div class="search-box">
+            <input type="text" id="search-input" placeholder="상품명을 입력하세요 (예: 닌텐도, ㄴㅌㄷ)" autocomplete="off" />
+            <div class="dropdown" id="dropdown"></div>
+        </div>
+        <div class="status" id="status"></div>
+    </div>
+
+    <script>
+        const input = document.getElementById('search-input');
+        const dropdown = document.getElementById('dropdown');
+        const status = document.getElementById('status');
+
+        let debounceTimer = null;
+        let throttleTimer = null;
+        let lastQuery = '';
+        let selectedIndex = -1;
+        const DEBOUNCE_MS = 250;
+        const THROTTLE_MS = 300;
+
+        // 디바운스 + 쓰로틀 결합
+        function scheduleSearch(query) {
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(() => {
+                if (throttleTimer) return;
+                doSearch(query);
+                throttleTimer = setTimeout(() => { throttleTimer = null; }, THROTTLE_MS);
+            }, DEBOUNCE_MS);
+        }
+
+        async function doSearch(query) {
+            if (!query.trim()) {
+                hideDropdown();
+                return;
+            }
+            if (query === lastQuery) return;
+            lastQuery = query;
+
+            try {
+                const res = await fetch(`/api/v1/search/autocomplete?query=${encodeURIComponent(query)}`);
+                if (!res.ok) throw new Error(res.statusText);
+                const data = await res.json();
+                renderResults(data);
+                status.textContent = `${data.total}건 검색됨`;
+            } catch (e) {
+                status.textContent = '검색 오류: ' + e.message;
+            }
+        }
+
+        function renderResults(data) {
+            selectedIndex = -1;
+            if (!data.items || data.items.length === 0) {
+                dropdown.innerHTML = '<div class="no-result">검색 결과가 없습니다</div>';
+                dropdown.classList.add('active');
+                return;
+            }
+            dropdown.innerHTML = data.items.map((item, i) => {
+                const display = item.highlight || escapeHtml(item.name);
+                const meta = [item.category, item.brand].filter(Boolean).join(' · ');
+                return `<div class="dropdown-item" data-index="${i}" data-name="${escapeAttr(item.name)}">
+                    <div class="item-name">${display}</div>
+                    ${meta ? `<div class="item-meta">${escapeHtml(meta)}</div>` : ''}
+                </div>`;
+            }).join('');
+            dropdown.classList.add('active');
+        }
+
+        function hideDropdown() {
+            dropdown.classList.remove('active');
+            dropdown.innerHTML = '';
+            status.textContent = '';
+            selectedIndex = -1;
+        }
+
+        function escapeHtml(str) {
+            const d = document.createElement('div');
+            d.textContent = str;
+            return d.innerHTML;
+        }
+
+        function escapeAttr(str) {
+            return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // 키보드 네비게이션
+        input.addEventListener('keydown', (e) => {
+            const items = dropdown.querySelectorAll('.dropdown-item');
+            if (!items.length) return;
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                selectedIndex = Math.min(selectedIndex + 1, items.length - 1);
+                updateSelection(items);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                selectedIndex = Math.max(selectedIndex - 1, 0);
+                updateSelection(items);
+            } else if (e.key === 'Enter' && selectedIndex >= 0) {
+                e.preventDefault();
+                input.value = items[selectedIndex].dataset.name;
+                hideDropdown();
+            } else if (e.key === 'Escape') {
+                hideDropdown();
+            }
+        });
+
+        function updateSelection(items) {
+            items.forEach((el, i) => {
+                el.classList.toggle('selected', i === selectedIndex);
+            });
+        }
+
+        // 클릭 선택
+        dropdown.addEventListener('click', (e) => {
+            const item = e.target.closest('.dropdown-item');
+            if (item) {
+                input.value = item.dataset.name;
+                hideDropdown();
+            }
+        });
+
+        input.addEventListener('input', (e) => {
+            scheduleSearch(e.target.value);
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.search-box')) hideDropdown();
+        });
+    </script>
+</body>
+</html>
